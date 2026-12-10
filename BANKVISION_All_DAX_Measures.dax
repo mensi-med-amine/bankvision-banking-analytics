@@ -1,0 +1,646 @@
+/* =====================================================================
+   BANKVISION — COMPLETE DAX MEASURE LIBRARY
+   Create every measure in the dedicated _Measures table.
+
+   MODEL ASSUMPTIONS
+   - FactGeneralLedger: income positive, expenses negative.
+   - FactBudget: same signed convention as actuals.
+   - Loan and deposit tables are monthly snapshots dated on the 1st day
+     of each month (DateKey = YYYYMM01).
+   - Snapshot measures below select the latest snapshot inside the
+     currently selected date range.
+   - FactBudget has no ProductKey or SegmentKey: do not use budget
+     comparisons at product or segment grain.
+   - ECL is illustrative EAD x PD12M x LGD; not an IFRS 9 model.
+   ===================================================================== */
+
+/* ===================== COMMON / EXECUTIVE ===================== */
+Total P&L =
+CALCULATE(
+    SUM(FactGeneralLedger[SignedAmountTND]),
+    DimAccount[AccountType] IN {"Income", "Expense"}
+)
+
+Interest Income =
+CALCULATE(
+    SUM(FactGeneralLedger[SignedAmountTND]),
+    DimAccount[AccountName] = "Interest Income"
+)
+
+Interest Expense =
+-CALCULATE(
+    SUM(FactGeneralLedger[SignedAmountTND]),
+    DimAccount[AccountName] = "Interest Expense"
+)
+
+Net Interest Income =
+[Interest Income] - [Interest Expense]
+
+Fee & Commission Income =
+CALCULATE(
+    SUM(FactGeneralLedger[SignedAmountTND]),
+    DimAccount[AccountName] = "Fee & Commission Income"
+)
+
+Other Operating Income =
+CALCULATE(
+    SUM(FactGeneralLedger[SignedAmountTND]),
+    DimAccount[AccountName] = "Other Operating Income"
+)
+
+Non-Interest Income =
+[Fee & Commission Income] + [Other Operating Income]
+
+Total Operating Income =
+[Net Interest Income] + [Non-Interest Income]
+
+Operating Expenses =
+-CALCULATE(
+    SUM(FactGeneralLedger[SignedAmountTND]),
+    DimAccount[StatementLine] = "Operating Expenses"
+)
+
+Impairment Charge =
+-CALCULATE(
+    SUM(FactGeneralLedger[SignedAmountTND]),
+    DimAccount[AccountName] = "Impairment Expense"
+)
+
+Pre-Tax Profit =
+[Total Operating Income] - [Operating Expenses] - [Impairment Charge]
+
+Income Tax Expense =
+-CALCULATE(
+    SUM(FactGeneralLedger[SignedAmountTND]),
+    DimAccount[AccountName] = "Income Tax"
+)
+
+Net Profit =
+[Pre-Tax Profit] - [Income Tax Expense]
+
+Cost-to-Income Ratio =
+DIVIDE([Operating Expenses], [Total Operating Income])
+
+Net Profit Margin =
+DIVIDE([Net Profit], [Total Operating Income])
+
+/* ===================== TIME INTELLIGENCE / TRENDS ===================== */
+Net Profit YTD =
+TOTALYTD([Net Profit], DimDate[Date])
+
+Net Profit PY =
+CALCULATE(
+    [Net Profit],
+    SAMEPERIODLASTYEAR(DimDate[Date])
+)
+
+Net Profit YoY Change =
+[Net Profit] - [Net Profit PY]
+
+Net Profit YoY % =
+DIVIDE([Net Profit YoY Change], ABS([Net Profit PY]))
+
+Operating Income PY =
+CALCULATE(
+    [Total Operating Income],
+    SAMEPERIODLASTYEAR(DimDate[Date])
+)
+
+Operating Income YoY % =
+DIVIDE(
+    [Total Operating Income] - [Operating Income PY],
+    ABS([Operating Income PY])
+)
+
+Revenue Previous Month =
+CALCULATE(
+    [Total Operating Income],
+    DATEADD(DimDate[Date], -1, MONTH)
+)
+
+Revenue MoM % =
+DIVIDE(
+    [Total Operating Income] - [Revenue Previous Month],
+    ABS([Revenue Previous Month])
+)
+
+/* ===================== BUDGET & FINANCIAL CONTROL ===================== */
+Budget Amount =
+SUM(FactBudget[BudgetAmountTND])
+
+Budget P&L =
+CALCULATE(
+    [Budget Amount],
+    DimAccount[AccountType] IN {"Income", "Expense"}
+)
+
+Actual P&L =
+[Total P&L]
+
+Budget Variance =
+[Actual P&L] - [Budget P&L]
+
+Budget Variance % =
+DIVIDE([Budget Variance], ABS([Budget P&L]))
+
+Budget Net Interest Income =
+CALCULATE([Budget Amount], DimAccount[AccountName] = "Interest Income")
+    + CALCULATE([Budget Amount], DimAccount[AccountName] = "Interest Expense")
+
+Budget Non-Interest Income =
+CALCULATE(
+    [Budget Amount],
+    DimAccount[StatementLine] = "Non-Interest Income"
+)
+
+Budget Operating Expenses =
+-CALCULATE(
+    [Budget Amount],
+    DimAccount[StatementLine] = "Operating Expenses"
+)
+
+Budget Impairment Charge =
+-CALCULATE(
+    [Budget Amount],
+    DimAccount[AccountName] = "Impairment Expense"
+)
+
+Budget Income Tax Expense =
+-CALCULATE(
+    [Budget Amount],
+    DimAccount[AccountName] = "Income Tax"
+)
+
+Budget Net Profit =
+[Budget Net Interest Income]
+    + [Budget Non-Interest Income]
+    - [Budget Operating Expenses]
+    - [Budget Impairment Charge]
+    - [Budget Income Tax Expense]
+
+Net Profit Budget Variance =
+[Net Profit] - [Budget Net Profit]
+
+Net Profit Budget Variance % =
+DIVIDE([Net Profit Budget Variance], ABS([Budget Net Profit]))
+
+/* ===================== LIQUIDITY & DEPOSIT ANALYTICS ===================== */
+Deposit Balance As Of =
+VAR SelectedDate = MAX(DimDate[Date])
+VAR SelectedDateKey = YEAR(SelectedDate) * 10000 + MONTH(SelectedDate) * 100 + DAY(SelectedDate)
+VAR AsOfKey =
+    CALCULATE(
+        MAX(FactDepositSnapshot[DateKey]),
+        REMOVEFILTERS(DimDate),
+        FILTER(
+            ALL(FactDepositSnapshot[DateKey]),
+            FactDepositSnapshot[DateKey] <= SelectedDateKey
+        )
+    )
+RETURN
+    CALCULATE(
+        SUM(FactDepositSnapshot[DepositBalanceTND]),
+        REMOVEFILTERS(DimDate),
+        FactDepositSnapshot[DateKey] = AsOfKey
+    )
+
+Deposit Interest Expense As Of =
+VAR SelectedDate = MAX(DimDate[Date])
+VAR SelectedDateKey = YEAR(SelectedDate) * 10000 + MONTH(SelectedDate) * 100 + DAY(SelectedDate)
+VAR AsOfKey =
+    CALCULATE(
+        MAX(FactDepositSnapshot[DateKey]),
+        REMOVEFILTERS(DimDate),
+        FILTER(
+            ALL(FactDepositSnapshot[DateKey]),
+            FactDepositSnapshot[DateKey] <= SelectedDateKey
+        )
+    )
+RETURN
+    CALCULATE(
+        SUM(FactDepositSnapshot[MonthlyInterestExpenseTND]),
+        REMOVEFILTERS(DimDate),
+        FactDepositSnapshot[DateKey] = AsOfKey
+    )
+
+Loans to Deposits =
+DIVIDE([Loan Exposure As Of], [Deposit Balance As Of])
+
+Deposit Cost Annualized =
+DIVIDE(
+    [Deposit Interest Expense As Of] * 12,
+    [Deposit Balance As Of]
+)
+
+Deposit Balance Previous Month =
+CALCULATE(
+    [Deposit Balance As Of],
+    DATEADD(DimDate[Date], -1, MONTH)
+)
+
+Deposit Growth MoM % =
+DIVIDE(
+    [Deposit Balance As Of] - [Deposit Balance Previous Month],
+    ABS([Deposit Balance Previous Month])
+)
+
+Deposit Balance PY =
+CALCULATE(
+    [Deposit Balance As Of],
+    SAMEPERIODLASTYEAR(DimDate[Date])
+)
+
+Deposit Growth YoY % =
+DIVIDE(
+    [Deposit Balance As Of] - [Deposit Balance PY],
+    ABS([Deposit Balance PY])
+)
+
+/* ===================== CREDIT PORTFOLIO ANALYTICS ===================== */
+Loan Exposure As Of =
+VAR SelectedDate = MAX(DimDate[Date])
+VAR SelectedDateKey = YEAR(SelectedDate) * 10000 + MONTH(SelectedDate) * 100 + DAY(SelectedDate)
+VAR AsOfKey =
+    CALCULATE(
+        MAX(FactLoanSnapshot[DateKey]),
+        REMOVEFILTERS(DimDate),
+        FILTER(
+            ALL(FactLoanSnapshot[DateKey]),
+            FactLoanSnapshot[DateKey] <= SelectedDateKey
+        )
+    )
+RETURN
+    CALCULATE(
+        SUM(FactLoanSnapshot[OutstandingBalanceTND]),
+        REMOVEFILTERS(DimDate),
+        FactLoanSnapshot[DateKey] = AsOfKey
+    )
+
+Loan Count As Of =
+VAR SelectedDate = MAX(DimDate[Date])
+VAR SelectedDateKey = YEAR(SelectedDate) * 10000 + MONTH(SelectedDate) * 100 + DAY(SelectedDate)
+VAR AsOfKey =
+    CALCULATE(
+        MAX(FactLoanSnapshot[DateKey]),
+        REMOVEFILTERS(DimDate),
+        FILTER(
+            ALL(FactLoanSnapshot[DateKey]),
+            FactLoanSnapshot[DateKey] <= SelectedDateKey
+        )
+    )
+RETURN
+    CALCULATE(
+        DISTINCTCOUNT(FactLoanSnapshot[LoanID]),
+        REMOVEFILTERS(DimDate),
+        FactLoanSnapshot[DateKey] = AsOfKey
+    )
+
+Average Loan Balance As Of =
+DIVIDE([Loan Exposure As Of], [Loan Count As Of])
+
+Loan Exposure Previous Month =
+CALCULATE(
+    [Loan Exposure As Of],
+    DATEADD(DimDate[Date], -1, MONTH)
+)
+
+Loan Exposure Growth MoM % =
+DIVIDE(
+    [Loan Exposure As Of] - [Loan Exposure Previous Month],
+    ABS([Loan Exposure Previous Month])
+)
+
+Loan Exposure PY =
+CALCULATE(
+    [Loan Exposure As Of],
+    SAMEPERIODLASTYEAR(DimDate[Date])
+)
+
+Loan Exposure Growth YoY % =
+DIVIDE(
+    [Loan Exposure As Of] - [Loan Exposure PY],
+    ABS([Loan Exposure PY])
+)
+
+/* ===================== CREDIT RISK / RISK INTELLIGENCE ===================== */
+NPL Exposure As Of =
+VAR SelectedDate = MAX(DimDate[Date])
+VAR SelectedDateKey = YEAR(SelectedDate) * 10000 + MONTH(SelectedDate) * 100 + DAY(SelectedDate)
+VAR AsOfKey =
+    CALCULATE(
+        MAX(FactLoanSnapshot[DateKey]),
+        REMOVEFILTERS(DimDate),
+        FILTER(
+            ALL(FactLoanSnapshot[DateKey]),
+            FactLoanSnapshot[DateKey] <= SelectedDateKey
+        )
+    )
+RETURN
+    CALCULATE(
+        SUM(FactLoanSnapshot[OutstandingBalanceTND]),
+        REMOVEFILTERS(DimDate),
+        FactLoanSnapshot[DateKey] = AsOfKey,
+        FactLoanSnapshot[NPLFlag] = 1
+    )
+
+Performing Loan Exposure As Of =
+[Loan Exposure As Of] - [NPL Exposure As Of]
+
+NPL Ratio =
+DIVIDE([NPL Exposure As Of], [Loan Exposure As Of])
+
+NPL Loan Count As Of =
+VAR SelectedDate = MAX(DimDate[Date])
+VAR SelectedDateKey = YEAR(SelectedDate) * 10000 + MONTH(SelectedDate) * 100 + DAY(SelectedDate)
+VAR AsOfKey =
+    CALCULATE(
+        MAX(FactLoanSnapshot[DateKey]),
+        REMOVEFILTERS(DimDate),
+        FILTER(
+            ALL(FactLoanSnapshot[DateKey]),
+            FactLoanSnapshot[DateKey] <= SelectedDateKey
+        )
+    )
+RETURN
+    CALCULATE(
+        DISTINCTCOUNT(FactLoanSnapshot[LoanID]),
+        REMOVEFILTERS(DimDate),
+        FactLoanSnapshot[DateKey] = AsOfKey,
+        FactLoanSnapshot[NPLFlag] = 1
+    )
+
+NPL Loan Count Ratio =
+DIVIDE([NPL Loan Count As Of], [Loan Count As Of])
+
+Defaulted Loan Count As Of =
+VAR SelectedDate = MAX(DimDate[Date])
+VAR SelectedDateKey = YEAR(SelectedDate) * 10000 + MONTH(SelectedDate) * 100 + DAY(SelectedDate)
+VAR AsOfKey =
+    CALCULATE(
+        MAX(FactLoanSnapshot[DateKey]),
+        REMOVEFILTERS(DimDate),
+        FILTER(
+            ALL(FactLoanSnapshot[DateKey]),
+            FactLoanSnapshot[DateKey] <= SelectedDateKey
+        )
+    )
+RETURN
+    CALCULATE(
+        DISTINCTCOUNT(FactLoanSnapshot[LoanID]),
+        REMOVEFILTERS(DimDate),
+        FactLoanSnapshot[DateKey] = AsOfKey,
+        FactLoanSnapshot[DefaultFlag] = 1
+    )
+
+Default Rate =
+DIVIDE([Defaulted Loan Count As Of], [Loan Count As Of])
+
+Past Due Exposure 30+ As Of =
+VAR SelectedDate = MAX(DimDate[Date])
+VAR SelectedDateKey = YEAR(SelectedDate) * 10000 + MONTH(SelectedDate) * 100 + DAY(SelectedDate)
+VAR AsOfKey =
+    CALCULATE(
+        MAX(FactLoanSnapshot[DateKey]),
+        REMOVEFILTERS(DimDate),
+        FILTER(
+            ALL(FactLoanSnapshot[DateKey]),
+            FactLoanSnapshot[DateKey] <= SelectedDateKey
+        )
+    )
+RETURN
+    CALCULATE(
+        SUM(FactLoanSnapshot[OutstandingBalanceTND]),
+        REMOVEFILTERS(DimDate),
+        FactLoanSnapshot[DateKey] = AsOfKey,
+        FactLoanSnapshot[DaysPastDue] >= 30
+    )
+
+Past Due Exposure 90+ As Of =
+VAR SelectedDate = MAX(DimDate[Date])
+VAR SelectedDateKey = YEAR(SelectedDate) * 10000 + MONTH(SelectedDate) * 100 + DAY(SelectedDate)
+VAR AsOfKey =
+    CALCULATE(
+        MAX(FactLoanSnapshot[DateKey]),
+        REMOVEFILTERS(DimDate),
+        FILTER(
+            ALL(FactLoanSnapshot[DateKey]),
+            FactLoanSnapshot[DateKey] <= SelectedDateKey
+        )
+    )
+RETURN
+    CALCULATE(
+        SUM(FactLoanSnapshot[OutstandingBalanceTND]),
+        REMOVEFILTERS(DimDate),
+        FactLoanSnapshot[DateKey] = AsOfKey,
+        FactLoanSnapshot[DaysPastDue] >= 90
+    )
+
+Illustrative ECL As Of =
+VAR SelectedDate = MAX(DimDate[Date])
+VAR SelectedDateKey = YEAR(SelectedDate) * 10000 + MONTH(SelectedDate) * 100 + DAY(SelectedDate)
+VAR AsOfKey =
+    CALCULATE(
+        MAX(FactLoanSnapshot[DateKey]),
+        REMOVEFILTERS(DimDate),
+        FILTER(
+            ALL(FactLoanSnapshot[DateKey]),
+            FactLoanSnapshot[DateKey] <= SelectedDateKey
+        )
+    )
+RETURN
+    CALCULATE(
+        SUM(FactLoanSnapshot[ExpectedCreditLossTND]),
+        REMOVEFILTERS(DimDate),
+        FactLoanSnapshot[DateKey] = AsOfKey
+    )
+
+Total EAD As Of =
+VAR SelectedDate = MAX(DimDate[Date])
+VAR SelectedDateKey = YEAR(SelectedDate) * 10000 + MONTH(SelectedDate) * 100 + DAY(SelectedDate)
+VAR AsOfKey =
+    CALCULATE(
+        MAX(FactLoanSnapshot[DateKey]),
+        REMOVEFILTERS(DimDate),
+        FILTER(
+            ALL(FactLoanSnapshot[DateKey]),
+            FactLoanSnapshot[DateKey] <= SelectedDateKey
+        )
+    )
+RETURN
+    CALCULATE(
+        SUM(FactLoanSnapshot[EADTND]),
+        REMOVEFILTERS(DimDate),
+        FactLoanSnapshot[DateKey] = AsOfKey
+    )
+
+Average PD 12M As Of =
+VAR SelectedDate = MAX(DimDate[Date])
+VAR SelectedDateKey = YEAR(SelectedDate) * 10000 + MONTH(SelectedDate) * 100 + DAY(SelectedDate)
+VAR AsOfKey =
+    CALCULATE(
+        MAX(FactLoanSnapshot[DateKey]),
+        REMOVEFILTERS(DimDate),
+        FILTER(
+            ALL(FactLoanSnapshot[DateKey]),
+            FactLoanSnapshot[DateKey] <= SelectedDateKey
+        )
+    )
+RETURN
+    CALCULATE(
+        AVERAGE(FactLoanSnapshot[PD12M]),
+        REMOVEFILTERS(DimDate),
+        FactLoanSnapshot[DateKey] = AsOfKey
+    )
+
+Weighted PD 12M As Of =
+VAR SelectedDate = MAX(DimDate[Date])
+VAR SelectedDateKey = YEAR(SelectedDate) * 10000 + MONTH(SelectedDate) * 100 + DAY(SelectedDate)
+VAR AsOfKey =
+    CALCULATE(
+        MAX(FactLoanSnapshot[DateKey]),
+        REMOVEFILTERS(DimDate),
+        FILTER(
+            ALL(FactLoanSnapshot[DateKey]),
+            FactLoanSnapshot[DateKey] <= SelectedDateKey
+        )
+    )
+VAR SnapshotRows =
+    CALCULATETABLE(
+        FactLoanSnapshot,
+        REMOVEFILTERS(DimDate),
+        FactLoanSnapshot[DateKey] = AsOfKey
+    )
+RETURN
+    DIVIDE(
+        SUMX(SnapshotRows, FactLoanSnapshot[EADTND] * FactLoanSnapshot[PD12M]),
+        SUMX(SnapshotRows, FactLoanSnapshot[EADTND])
+    )
+
+Average LGD As Of =
+VAR SelectedDate = MAX(DimDate[Date])
+VAR SelectedDateKey = YEAR(SelectedDate) * 10000 + MONTH(SelectedDate) * 100 + DAY(SelectedDate)
+VAR AsOfKey =
+    CALCULATE(
+        MAX(FactLoanSnapshot[DateKey]),
+        REMOVEFILTERS(DimDate),
+        FILTER(
+            ALL(FactLoanSnapshot[DateKey]),
+            FactLoanSnapshot[DateKey] <= SelectedDateKey
+        )
+    )
+RETURN
+    CALCULATE(
+        AVERAGE(FactLoanSnapshot[LGD]),
+        REMOVEFILTERS(DimDate),
+        FactLoanSnapshot[DateKey] = AsOfKey
+    )
+
+ECL to EAD Ratio =
+DIVIDE([Illustrative ECL As Of], [Total EAD As Of])
+
+Average Days Past Due As Of =
+VAR SelectedDate = MAX(DimDate[Date])
+VAR SelectedDateKey = YEAR(SelectedDate) * 10000 + MONTH(SelectedDate) * 100 + DAY(SelectedDate)
+VAR AsOfKey =
+    CALCULATE(
+        MAX(FactLoanSnapshot[DateKey]),
+        REMOVEFILTERS(DimDate),
+        FILTER(
+            ALL(FactLoanSnapshot[DateKey]),
+            FactLoanSnapshot[DateKey] <= SelectedDateKey
+        )
+    )
+RETURN
+    CALCULATE(
+        AVERAGE(FactLoanSnapshot[DaysPastDue]),
+        REMOVEFILTERS(DimDate),
+        FactLoanSnapshot[DateKey] = AsOfKey
+    )
+
+/* ===================== BRANCH & PRODUCT PERFORMANCE ===================== */
+Branch Count =
+DISTINCTCOUNT(DimBranch[BranchKey])
+
+Product Count =
+DISTINCTCOUNT(DimProduct[ProductKey])
+
+Branch Net Profit =
+[Net Profit]
+
+Branch Operating Income =
+[Total Operating Income]
+
+Branch Cost-to-Income Ratio =
+[Cost-to-Income Ratio]
+
+Product Net Interest Income =
+[Net Interest Income]
+
+Product Fee Income =
+[Fee & Commission Income]
+
+Loan Product Exposure As Of =
+[Loan Exposure As Of]
+
+Loan Product Mix % =
+DIVIDE(
+    [Loan Exposure As Of],
+    CALCULATE(
+        [Loan Exposure As Of],
+        REMOVEFILTERS(DimProduct)
+    )
+)
+
+Deposit Segment Mix % =
+DIVIDE(
+    [Deposit Balance As Of],
+    CALCULATE(
+        [Deposit Balance As Of],
+        REMOVEFILTERS(DimSegment)
+    )
+)
+
+/* ===================== REPORT SUPPORT / LABELS ===================== */
+Selected Period =
+VAR MinDate = MIN(DimDate[Date])
+VAR MaxDate = MAX(DimDate[Date])
+RETURN
+    FORMAT(MinDate, "dd MMM yyyy") & " - " & FORMAT(MaxDate, "dd MMM yyyy")
+
+Latest Loan Snapshot Date =
+VAR SelectedDate = MAX(DimDate[Date])
+VAR SelectedDateKey = YEAR(SelectedDate) * 10000 + MONTH(SelectedDate) * 100 + DAY(SelectedDate)
+VAR AsOfKey =
+    CALCULATE(
+        MAX(FactLoanSnapshot[DateKey]),
+        REMOVEFILTERS(DimDate),
+        FILTER(
+            ALL(FactLoanSnapshot[DateKey]),
+            FactLoanSnapshot[DateKey] <= SelectedDateKey
+        )
+    )
+RETURN
+    DATE(
+        INT(AsOfKey / 10000),
+        INT(MOD(AsOfKey, 10000) / 100),
+        MOD(AsOfKey, 100)
+    )
+
+Latest Deposit Snapshot Date =
+VAR SelectedDate = MAX(DimDate[Date])
+VAR SelectedDateKey = YEAR(SelectedDate) * 10000 + MONTH(SelectedDate) * 100 + DAY(SelectedDate)
+VAR AsOfKey =
+    CALCULATE(
+        MAX(FactDepositSnapshot[DateKey]),
+        REMOVEFILTERS(DimDate),
+        FILTER(
+            ALL(FactDepositSnapshot[DateKey]),
+            FactDepositSnapshot[DateKey] <= SelectedDateKey
+        )
+    )
+RETURN
+    DATE(
+        INT(AsOfKey / 10000),
+        INT(MOD(AsOfKey, 10000) / 100),
+        MOD(AsOfKey, 100)
+    )
